@@ -8,7 +8,12 @@ import path from 'node:path';
 const { initDatabase, closeDatabase, getDatabase } = await import('../../src/database/database.js');
 const { saveFileMetadata, getFileMetadata } = await import('../../src/database/files-metadata.js');
 const { getDevicesPath, getDataRoot } = await import('../../src/config/settings-manager.js');
-const { reconcileStartupLocalToStorage, reconcileDbWithStorage, collectStorageOrphans } = await import('../../src/storage/reconcile.js');
+const {
+  reconcileStartupLocalToStorage,
+  reconcileDbWithStorage,
+  collectStorageOrphans,
+  collectStorageOrphansDetailed
+} = await import('../../src/storage/reconcile.js');
 const { getMetrics, resetMetrics } = await import('../../src/utils/metrics.js');
 
 const devicesPath = getDevicesPath();
@@ -226,5 +231,30 @@ describe('collectStorageOrphans', () => {
 
     expect(result.orphanCount).toBe(0);
     expect(result.error).toBe('list timeout');
+  });
+});
+
+describe('collectStorageOrphansDetailed', () => {
+  test('слайды папки, служебные и скрытые ключи не попадают в список удаления', async () => {
+    const storage = {
+      isLocal: false,
+      async list() {
+        return [
+          'content/known.mp4',
+          'content/orphan.mp4',
+          'content/deck/page.1.png',
+          'streams/live/index.m3u8',
+          'heroes/1/photo.jpg',
+          'content/.hidden'
+        ];
+      }
+    };
+    const dbKeys = new Set(['content/known.mp4', 'content/deck']);
+
+    const result = await collectStorageOrphansDetailed({ storage, dbKeys });
+
+    expect(result).toMatchObject({ reported: 1, protected: 2, ignored: 3, truncated: false, error: null });
+    expect(result.candidates.map(candidate => candidate.key)).toEqual(['content/orphan.mp4']);
+    expect(result.candidates[0]).toMatchObject({ name: 'orphan.mp4', ext: 'mp4', deviceId: null });
   });
 });

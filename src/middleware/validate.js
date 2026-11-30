@@ -92,6 +92,7 @@ export const schemas = {
 
   cleanupOrphaned: z.object({
     dryRun: z.boolean().optional(),
-    excludeExtensions: z.array(z.string()).optional()
+    excludeExtensions: z.array(z.string()).optional(),
+    keys: z.array(z.string()).max(2000).optional()
   }).optional()
 };

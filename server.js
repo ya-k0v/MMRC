@@ -1022,15 +1022,24 @@ if (STORAGE_RECONCILE_INTERVAL_MS > 0 && !HA_REPLICA) {
         orphanCount: report.orphanCount,
         errors: report.errors
       });
+      // Одно уведомление с ключём: повторные сверки обновляют его, а не
+      // создают новую запись и toast. Когда проблем нет — закрываем старое.
+      const reconcileKey = 'storage-reconcile';
       if (report.missing > 0 || report.unknown > 0 || report.orphanCount > 0) {
-        notificationsManager.add(
-          'storage_reconcile',
-          'warning',
-          'Сверка хранилища: нужна проверка',
-          `Отсутствуют ${report.missing}, не подтверждены ${report.unknown}, сирот ${report.orphanCount}`,
-          { report },
-          { key: 'storage-reconcile', source: 'storage' }
-        );
+        notificationsManager.upsert({
+          key: reconcileKey,
+          type: 'storage_reconcile',
+          severity: 'warning',
+          title: 'Сверка хранилища: нужна проверка',
+          message: `Отсутствуют ${report.missing}, не подтверждены ${report.unknown}, сирот ${report.orphanCount}`,
+          details: { report },
+          source: 'storage'
+        });
+      } else {
+        const existing = notificationsManager.getByKey(reconcileKey);
+        if (existing && !existing.acknowledged) {
+          notificationsManager.acknowledge(existing.id);
+        }
       }
     } catch (error) {
       logger.warn('[StorageReconcile] Periodic check failed', { error: error.message });

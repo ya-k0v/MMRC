@@ -834,6 +834,94 @@ body.admin-page #grid button.settings-nav-item {
   margin-top: var(--space-sm);
 }
 
+/* Предпросмотр осиротевших файлов: список с чекбоксами, без горизонтального
+   скролла. Строки должны оставаться тапабельными на телефоне (44px). */
+.st-orphan-preview {
+  min-width: 0;
+  margin-top: var(--space-sm);
+  padding: var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-hover);
+}
+
+.st-orphan-preview[hidden],
+.st-orphan-list[hidden] {
+  display: none;
+}
+
+.st-orphan-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  font-size: var(--font-size-sm);
+  line-height: 1.4;
+}
+
+.st-orphan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-sm);
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.st-orphan-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  min-height: var(--touch-control-size);
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.st-orphan-row:hover {
+  background: var(--panel-hover);
+}
+
+.st-orphan-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+}
+
+.st-orphan-info {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.st-orphan-name,
+.st-orphan-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.st-orphan-name {
+  font-size: var(--font-size-sm);
+}
+
+.st-orphan-path {
+  font-size: 0.7rem;
+}
+
+.st-orphan-size {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.st-orphan-actions {
+  margin-top: var(--space-sm);
+}
+
 /* Сводка занятости диска */
 .st-disk {
   font-size: 0.75rem;

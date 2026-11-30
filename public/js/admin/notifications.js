@@ -218,6 +218,17 @@ export async function reportNotification(payload) {
 }
 
 function showToastNotification(notification) {
+  if (!notification) return;
+
+  // Одно уведомление может прийти в несколько слушателей/вкладок: не рисуем
+  // второй идентичный тост с тем же id.
+  const id = String(notification.id ?? '');
+  if (id) {
+    const duplicate = Array.from(document.querySelectorAll('.notification-toast[data-notification-id]'))
+      .some(el => el.dataset.notificationId === id);
+    if (duplicate) return;
+  }
+
   // Создаем элемент уведомления
   const toast = document.createElement('div');
   toast.className = `notification-toast is-${getSeverityInfo(notification.severity).key}`;

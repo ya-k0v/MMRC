@@ -2230,15 +2230,21 @@ async function loadSettingsContent(adminFetch) {
   const orphanedDescription = document.createElement('div');
   orphanedDescription.className = 'meta';
   orphanedDescription.style.cssText = 'color:var(--text-secondary); line-height:1.4;';
-  orphanedDescription.textContent = 'Найдите и удалите файлы в корне /content/, которые не имеют записей в базе данных.';
+  orphanedDescription.textContent = 'Отметьте файлы в /content/, которые не имеют записей в базе данных. Удаляются только выбранные.';
   
   const orphanedStatus = document.createElement('div');
   orphanedStatus.id = 'orphanedStatus';
   orphanedStatus.className = 'meta';
   orphanedStatus.style.cssText = 'min-height:1.2em; font-size:0.85rem;';
+
+  const orphanedList = document.createElement('div');
+  orphanedList.id = 'orphanedCandidateList';
+  orphanedList.className = 'st-orphan-preview st-orphan-list';
+  orphanedList.hidden = true;
   
   orphanedLeft.appendChild(orphanedDescription);
   orphanedLeft.appendChild(orphanedStatus);
+  orphanedLeft.appendChild(orphanedList);
   
   const orphanedButtons = document.createElement('div');
   orphanedButtons.style.cssText = 'flex-shrink:0; display:flex; gap:var(--space-2xs);';
@@ -2246,16 +2252,16 @@ async function loadSettingsContent(adminFetch) {
   const checkOrphanedBtn = document.createElement('button');
   checkOrphanedBtn.id = 'checkOrphanedBtn';
   checkOrphanedBtn.className = 'secondary';
-  checkOrphanedBtn.style.cssText = 'width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;';
-  checkOrphanedBtn.title = 'Проверить осиротевшие файлы';
+  checkOrphanedBtn.style.cssText = 'width:var(--touch-control-size); height:var(--touch-control-size); padding:0; display:flex; align-items:center; justify-content:center;';
+  checkOrphanedBtn.title = 'Показать список осиротевших файлов';
   checkOrphanedBtn.innerHTML = getSearchIcon(16);
   
   const cleanupOrphanedBtn = document.createElement('button');
   cleanupOrphanedBtn.id = 'cleanupOrphanedBtn';
   cleanupOrphanedBtn.className = 'danger meta-lg';
-  cleanupOrphanedBtn.style.cssText = 'width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;';
+  cleanupOrphanedBtn.style.cssText = 'width:var(--touch-control-size); height:var(--touch-control-size); padding:0; display:flex; align-items:center; justify-content:center;';
   cleanupOrphanedBtn.disabled = true;
-  cleanupOrphanedBtn.title = 'Удалить осиротевшие файлы';
+  cleanupOrphanedBtn.title = 'Удалить выбранные осиротевшие файлы';
   cleanupOrphanedBtn.innerHTML = getTrashIcon(16);
   
   orphanedButtons.appendChild(checkOrphanedBtn);
@@ -2611,7 +2617,7 @@ async function loadSettingsContent(adminFetch) {
   const cleanupStatusEl = cleanupStatus;
   const orphanedStatusEl = orphanedStatus;
   
-  if (!inputEl || !saveBtn || !statusEl || !checkFilesBtn || !cleanupFilesBtn || !cleanupStatusEl || !checkOrphanedBtn || !cleanupOrphanedBtn || !orphanedStatusEl) return;
+  if (!inputEl || !saveBtn || !statusEl || !checkFilesBtn || !cleanupFilesBtn || !cleanupStatusEl || !checkOrphanedBtn || !cleanupOrphanedBtn || !orphanedStatusEl || !orphanedList) return;
   
   let lastSavedValue = currentContentRoot;
   inputEl.value = currentContentRoot;
@@ -2940,12 +2946,8 @@ async function loadSettingsContent(adminFetch) {
 
   cleanupFilesBtn.onclick = async () => {
     if (!lastCheckResult || lastCheckResult.missingOnDisk === 0) {
-      await reportModalNotification({
-        type: 'cleanup_prerequisite_missing',
-        severity: 'info',
-        title: 'Требуется предварительная проверка',
-        message: 'Сначала выполните проверку файлов'
-      });
+      cleanupStatusEl.textContent = 'Сначала выполните проверку файлов.';
+      cleanupStatusEl.style.color = 'var(--warning)';
       return;
     }
 
@@ -3000,8 +3002,31 @@ async function loadSettingsContent(adminFetch) {
     }
   };
 
-  // Обработчики для очистки осиротевших файлов
-  let lastOrphanedResult = null;
+  // Обработчики для очистки осиротевших файлов: сначала список, потом только
+  // явно выбранные ключи. Кнопки «удалить всё» в этом окне больше нет.
+  const renderOrphanCandidates = (candidates, truncated) => {
+    if (!candidates.length) {
+      orphanedList.hidden = true;
+      orphanedList.innerHTML = '';
+      return;
+    }
+    orphanedList.innerHTML = `
+      <div class="meta">Отметьте нужные файлы. Слайды папок и файлы с записью в БД скрыты${truncated ? '; показаны первые' : ''}.</div>
+      ${candidates.map(item => `
+        <label class="st-orphan-row">
+          <input type="checkbox" class="st-orphan-cb" value="${escapeHtml(item.key)}" />
+          <span class="st-orphan-info">
+            <span class="st-orphan-name">${escapeHtml(item.name || item.key)}</span>
+            <span class="st-orphan-path meta">${escapeHtml(item.key)}</span>
+          </span>
+        </label>`).join('')}`;
+    orphanedList.hidden = false;
+    cleanupOrphanedBtn.disabled = true;
+  };
+
+  orphanedList.onchange = () => {
+    cleanupOrphanedBtn.disabled = !orphanedList.querySelector('.st-orphan-cb:checked');
+  };
 
   checkOrphanedBtn.onclick = async () => {
     checkOrphanedBtn.disabled = true;
@@ -3009,42 +3034,25 @@ async function loadSettingsContent(adminFetch) {
     orphanedStatusEl.textContent = '';
     orphanedStatusEl.style.color = 'var(--text-secondary)';
     cleanupOrphanedBtn.disabled = true;
+    orphanedList.hidden = true;
+    orphanedList.innerHTML = '';
 
     try {
-      const response = await adminFetch('/api/admin/database/cleanup-orphaned-files', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dryRun: true })
-      });
+      const response = await adminFetch('/api/admin/database/orphan-candidates');
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Ошибка проверки');
+      if (result.error) throw new Error(result.error);
 
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({ error: 'Ошибка проверки' }));
-        throw new Error(error.error || 'Ошибка проверки');
-      }
+      const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+      renderOrphanCandidates(candidates, Boolean(result.truncated));
 
-      const result = await response.json();
-      lastOrphanedResult = result;
-
-      let statusText = `Проверено: ${result.checked} файлов. `;
-      if (result.orphaned > 0) {
-        statusText += `Найдено осиротевших файлов: ${result.orphaned} (${result.totalSizeMB} МБ).`;
-      }
-      
-      // Активируем кнопку, если есть что удалять
-      if (result.orphaned > 0) {
-        cleanupOrphanedBtn.disabled = false;
-      }
-      
-      if (result.orphaned === 0) {
-        statusText = `${getSuccessIcon(16)} Осиротевших файлов не найдено.`;
+      if (!candidates.length) {
+        orphanedStatusEl.textContent = `${getSuccessIcon(16)} Осиротевших файлов не найдено.`;
         orphanedStatusEl.style.color = 'var(--success)';
-      } else if (result.orphaned > 0) {
-        orphanedStatusEl.style.color = 'var(--warning)';
       } else {
-        orphanedStatusEl.style.color = 'var(--text-secondary)';
+        orphanedStatusEl.textContent = `Кандидатов: ${candidates.length}. Выберите файлы для удаления.`;
+        orphanedStatusEl.style.color = 'var(--warning)';
       }
-
-      orphanedStatusEl.textContent = statusText;
     } catch (err) {
       orphanedStatusEl.textContent = `Ошибка: ${err.message}`;
       orphanedStatusEl.style.color = 'var(--danger)';
@@ -3055,21 +3063,14 @@ async function loadSettingsContent(adminFetch) {
   };
 
   cleanupOrphanedBtn.onclick = async () => {
-    if (!lastOrphanedResult || lastOrphanedResult.orphaned === 0) {
-      await reportModalNotification({
-        type: 'orphan_cleanup_prerequisite_missing',
-        severity: 'info',
-        title: 'Требуется предварительная проверка',
-        message: 'Сначала выполните проверку осиротевших файлов'
-      });
+    const keys = Array.from(orphanedList.querySelectorAll('.st-orphan-cb:checked')).map(el => el.value);
+    if (!keys.length) {
+      orphanedStatusEl.textContent = 'Отметьте хотя бы один файл в списке осиротевших.';
+      orphanedStatusEl.style.color = 'var(--warning)';
       return;
     }
 
-    const confirmMessage = `Удалить ${lastOrphanedResult.orphaned} осиротевших файлов (${lastOrphanedResult.totalSizeMB} МБ)?\n\nЭто действие нельзя отменить!`;
-
-    if (!confirm(confirmMessage)) {
-      return;
-    }
+    if (!confirm(`Удалить выбранных файлов: ${keys.length}?`)) return;
 
     cleanupOrphanedBtn.disabled = true;
     cleanupOrphanedBtn.innerHTML = getHourglassIcon(16);
@@ -3080,7 +3081,7 @@ async function loadSettingsContent(adminFetch) {
       const response = await adminFetch('/api/admin/database/cleanup-orphaned-files', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dryRun: false })
+        body: JSON.stringify({ keys })
       });
 
       if (!response.ok) {
@@ -3089,7 +3090,7 @@ async function loadSettingsContent(adminFetch) {
       }
 
       const result = await response.json();
-      
+
       let resultText = '';
       if (result.deleted > 0) {
         resultText = `${getSuccessIcon(16, 'var(--success)')} Удалено ${result.deleted} осиротевших файлов (${result.totalSizeMB} МБ освобождено).`;
@@ -3102,18 +3103,17 @@ async function loadSettingsContent(adminFetch) {
 
       orphanedStatusEl.textContent = resultText;
       orphanedStatusEl.style.color = 'var(--success)';
-      cleanupOrphanedBtn.disabled = false;
-      cleanupOrphanedBtn.innerHTML = getTrashIcon(16);
-      lastOrphanedResult = null;
+      orphanedList.hidden = true;
+      orphanedList.innerHTML = '';
 
-      // Обновляем данные после очистки
       setTimeout(() => {
         orphanedStatusEl.textContent = '';
       }, 5000);
     } catch (err) {
       orphanedStatusEl.textContent = `Ошибка: ${err.message}`;
       orphanedStatusEl.style.color = 'var(--danger)';
-      cleanupOrphanedBtn.disabled = false;
+    } finally {
+      cleanupOrphanedBtn.disabled = true;
       cleanupOrphanedBtn.innerHTML = getTrashIcon(16);
     }
   };

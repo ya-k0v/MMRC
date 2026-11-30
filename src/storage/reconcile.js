@@ -285,6 +285,150 @@ export async function collectStorageOrphans({
   return result;
 }
 
+function normalizeStorageKey(value) {
+  const key = typeof value === 'string' ? value : value?.key || value?.Key;
+  if (!key) return '';
+  return String(key).replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+/**
+ * В сироты попадают только обычные файлы под content/. Служебные префиксы,
+ * скрытые файлы и временные .part/.optimizing_* живут по отдельным
+ * жизненными циклами и не должны удаляться общим orphan-cleaner.
+ */
+function isIgnoredStorageKey(key) {
+  if (!key || key.endsWith('/')) return true;
+  if (!key.startsWith('content/')) return true;
+  const base = path.posix.basename(key);
+  if (base.startsWith('.')) return true;
+  if (base.endsWith('.part') || base.includes('.optimizing_')) return true;
+  return false;
+}
+
+/** Ключи БД и все их префиксы: дети папки из БД не считаются сиротами. */
+function buildDbKeySets(dbKeys) {
+  const keys = new Set();
+  const parentKeys = new Set();
+  const folders = new Set();
+  for (const raw of dbKeys) {
+    const key = normalizeStorageKey(raw);
+    if (!key) continue;
+    const parts = key.split('/').filter(Boolean);
+    // Родительские каталоги защищают саму папку, даже если в БД есть только
+    // один вложенный файл (старые записи page.N.png без строки на папку).
+    // i=1 — это сам content/, он НЕ должен защищать все файлы хранилища.
+    for (let i = 2; i < parts.length; i++) {
+      parentKeys.add(parts.slice(0, i).join('/'));
+    }
+    keys.add(key);
+    // Всё, что лежит под учтённым объектом (папка-презентация), тоже его дети.
+    folders.add(`${key}/`);
+  }
+  return { keys, parentKeys, folders };
+}
+
+function classifyStorageObjects(entries, dbKeys) {
+  const { keys, parentKeys, folders } = buildDbKeySets(dbKeys);
+  const folderPrefixes = [...folders];
+  const orphans = [];
+  let ignored = 0;
+  let protectedCount = 0;
+
+  for (const entry of entries) {
+    const key = normalizeStorageKey(entry);
+    if (isIgnoredStorageKey(key)) {
+      ignored++;
+      continue;
+    }
+    if (keys.has(key) || parentKeys.has(key) || folderPrefixes.some(prefix => key.startsWith(prefix))) {
+      protectedCount++;
+      continue;
+    }
+    orphans.push({ key, entry });
+  }
+
+  return { orphans, ignored, protected: protectedCount };
+}
+
+/**
+ * Детальный список кандидатов на удаление для предпросмотра в админке.
+ * Ничего не удаляет: UI показывает пути, а пользователь отмечает чекбоксами.
+ */
+export async function collectStorageOrphansDetailed({
+  storage = getCurrentStorage(),
+  dbKeys = null,
+  deviceId = null,
+  limit = 500
+} = {}) {
+  const result = {
+    candidates: [],
+    reported: 0,
+    ignored: 0,
+    protected: 0,
+    truncated: false,
+    error: null
+  };
+  if (!storage) return result;
+
+  try {
+    const tracked = dbKeys || await getTrackedStorageKeys({ deviceId });
+    const devicesPath = getDevicesPath();
+    let entries;
+
+    if (isLocalStorage(storage)) {
+      // LocalStorage.list — плоский, поэтому обходим файлы рекурсивно сами.
+      const files = await walkLocalFiles(devicesPath);
+      entries = files.map(file => ({
+        key: toStorageKey(file),
+        localPath: file,
+        deviceId: describeLocalFile(devicesPath, file).deviceId
+      }));
+    } else {
+      const objects = await storage.list('');
+      entries = objects.map(key => ({ key }));
+    }
+
+    const classified = classifyStorageObjects(entries, tracked);
+    result.reported = classified.orphans.length;
+    result.ignored = classified.ignored;
+    result.protected = classified.protected;
+
+    const capped = Math.min(Math.max(Number.parseInt(limit, 10) || 500, 1), 2000);
+    result.truncated = classified.orphans.length > capped;
+
+    result.candidates = await Promise.all(
+      classified.orphans.slice(0, capped).map(async ({ key, localPath, deviceId: entryDeviceId }) => {
+        let size = null;
+        let modifiedAt = null;
+        try {
+          const stat = localPath
+            ? await fsp.stat(localPath)
+            : (typeof storage.stat === 'function' ? await storage.stat(key) : null);
+          if (stat) {
+            size = stat.size ?? null;
+            const rawMtime = stat.modifiedAt ?? stat.mtimeMs ?? stat.mtime;
+            modifiedAt = rawMtime ? new Date(rawMtime).getTime() : null;
+          }
+        } catch {
+          // Размер/дата — только для показа; их отсутствие не блокирует список.
+        }
+        const parts = key.split('/').filter(Boolean);
+        return {
+          key,
+          deviceId: entryDeviceId || (parts.length > 2 ? parts[1] : null),
+          name: path.posix.basename(key),
+          ext: path.posix.extname(key).slice(1).toLowerCase() || null,
+          size,
+          modifiedAt
+        };
+      })
+    );
+  } catch (error) {
+    result.error = error.message;
+  }
+  return result;
+}
+
 /**
  * Сверка БД ↔ storage. Только отчёт: никаких DELETE и изменений файлов.
  * Для локального бэкенда сироты ищутся рекурсивно (LocalStorage.list — плоский).
@@ -369,22 +513,9 @@ export async function reconcileDbWithStorage({
 
 /** Ключ-папка не считается сиротой, если под ней лежат файлы из БД. */
 function countOrphans(objects, dbKeys, samples, sampleLimit) {
-  const folderPrefixes = new Set();
-  for (const key of dbKeys) {
-    const parts = key.split('/').filter(Boolean);
-    for (let i = 1; i < parts.length; i++) {
-      folderPrefixes.add(parts.slice(0, i).join('/'));
-    }
-  }
-
-  let count = 0;
-  for (const entry of objects) {
-    const key = typeof entry === 'string' ? entry : entry?.key || entry?.Key;
-    if (!key || key.endsWith('/')) continue;
-    if (/^(streams|converted|logs|temp)\//.test(key)) continue;
-    if (dbKeys.has(key) || folderPrefixes.has(key)) continue;
-    count++;
+  const { orphans } = classifyStorageObjects(objects, dbKeys);
+  for (const { key } of orphans) {
     if (samples.length < sampleLimit) samples.push(key);
   }
-  return count;
+  return orphans.length;
 }

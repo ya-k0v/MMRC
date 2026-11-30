@@ -937,6 +937,27 @@ export function createAdminRouter(deps = {}) {
     }
   });
 
+  // GET /api/admin/database/orphan-candidates — предпросмотр без удалений.
+  // UI показывает пути и даёт отметить конкретные файлы; удаление всегда
+  // происходит только по явно выбранным ключам.
+  router.get('/database/orphan-candidates', requireAdmin, async (req, res) => {
+    try {
+      const { collectStorageOrphansDetailed } = await import('../storage/reconcile.js');
+      const rawLimit = Number.parseInt(req.query?.limit, 10);
+      const result = await collectStorageOrphansDetailed({
+        storage: getCurrentStorage(),
+        ...(Number.isFinite(rawLimit) ? { limit: rawLimit } : {})
+      });
+      if (result.error) {
+        return res.status(502).json({ error: result.error });
+      }
+      res.json(result);
+    } catch (error) {
+      logger.error('[Admin] Failed to list orphan candidates:', error);
+      res.status(500).json({ error: error.message || 'Не удалось получить список осиротевших файлов' });
+    }
+  });
+
   // POST /api/admin/database/cleanup-orphaned-files
   router.post('/database/cleanup-orphaned-files', requireAdmin, validate(schemas.cleanupOrphaned), async (req, res) => {
     try {
@@ -947,21 +968,34 @@ export function createAdminRouter(deps = {}) {
         ? rawDryRun.toLowerCase() === 'true'
         : Boolean(rawDryRun);
       const excludeExtensions = Array.isArray(req.body?.excludeExtensions) ? req.body.excludeExtensions : [];
+      const keys = Array.isArray(req.body?.keys) ? req.body.keys : null;
+
+      // Без выбранных ключей удалять НЕЧЕГО: кнопка в админке всегда шлёт
+      // предпросмотр с чекбоксами, а старые вызовы без keys получают dry-run.
+      if (!dryRun && (!keys || keys.length === 0)) {
+        return res.status(400).json({
+          error: 'Выберите файлы в списке осиротевших перед удалением',
+          dryRun: true
+        });
+      }
+
       const { cleanupOrphanedFiles } = await import('../database/cleanup-orphaned-files.js');
-      
-      logger.info('[Admin] Starting orphaned files cleanup', { dryRun, excludeExtensions });
-      
-      const result = await cleanupOrphanedFiles({ dryRun, excludeExtensions }, storage);
-      
+
+      logger.info('[Admin] Starting orphaned files cleanup', { dryRun, keys: keys?.length || 0, excludeExtensions });
+
+      const result = await cleanupOrphanedFiles({ dryRun, excludeExtensions, keys }, getCurrentStorage());
+
       logger.info('[Admin] Orphaned files cleanup completed', result);
-      
+
       res.json({
         checked: result.checked,
         orphaned: result.orphaned,
         deleted: result.deleted,
         errors: result.errors,
         totalSizeMB: result.totalSizeMB,
-        dryRun
+        dryRun: result.dryRun,
+        requested: result.requested,
+        skipped: result.skipped
       });
     } catch (error) {
       logger.error('[Admin] Failed to cleanup orphaned files:', error);

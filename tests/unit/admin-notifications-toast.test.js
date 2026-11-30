@@ -92,6 +92,14 @@ test('клик по кнопке внутри тоста не удаляет е�
   expect(el.isConnected).toBe(true);
 });
 
+test('повторное уведомление с тем же id не создаёт второй тост', () => {
+  fire({ id: 'n-dup', title: 'Первый' });
+  fire({ id: 'n-dup', title: 'Дубликат' });
+
+  expect(document.querySelectorAll('.notification-toast')).toHaveLength(1);
+  expect(toast().querySelector('.notification-toast__title').textContent).toBe('Первый');
+});
+
 test('кнопка закрытия тоста закрывает уведомление и на сервере', async () => {
   fire({ id: 'n6', severity: 'info' });
   const el = toast();

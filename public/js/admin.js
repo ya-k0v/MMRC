@@ -567,8 +567,9 @@ function createSettingsSection() {
                 <button id="stDbCheckFiles" class="secondary meta">${getSearchIcon(14)} Проверить файлы</button>
                 <button id="stDbWalCheckpoint" class="secondary meta">${getDatabaseIcon(14)} Чекпоинт WAL</button>
                 <button id="stDbCleanupMissing" class="secondary meta">${getTrashIcon(14)} Очистить отсутствующие</button>
-                <button id="stDbCleanupOrphaned" class="secondary meta">${getTrashIcon(14)} Очистить осиротевшие</button>
+                <button id="stDbCleanupOrphaned" class="secondary meta">${getTrashIcon(14)} Осиротевшие файлы</button>
                 <div id="stDbMaintStatus" class="st-status"></div>
+                <div id="stDbOrphanPreview" class="st-orphan-preview" hidden></div>
               </div>
             </details>
           </div>
@@ -876,10 +877,116 @@ function createSettingsSection() {
       dbMaint('/api/admin/database/cleanup-missing-files', 'cleanMissing');
     };
     const cleanupOrph = document.getElementById('stDbCleanupOrphaned');
-    if (cleanupOrph) cleanupOrph.onclick = () => {
-      const dryRun = !confirm('Удалить осиротевшие файлы? Нажмите OK для удаления, Cancel для сухого прогона.');
-      dbMaint('/api/admin/database/cleanup-orphaned-files', 'cleanOrphaned', 'POST', { dryRun });
-    };
+    const orphanPreview = document.getElementById('stDbOrphanPreview');
+
+    function setOrphanStatus(text, color = 'var(--text-secondary)') {
+      if (dbMaintEl) {
+        dbMaintEl.textContent = text;
+        dbMaintEl.style.color = color;
+      }
+    }
+
+    function closeOrphanPreview() {
+      if (!orphanPreview) return;
+      orphanPreview.hidden = true;
+      orphanPreview.innerHTML = '';
+    }
+
+    function fmtOrphanSize(bytes) {
+      const n = Number(bytes);
+      return Number.isFinite(n) && n > 0 ? (n / 1024 / 1024).toFixed(2) : '0';
+    }
+
+    function renderOrphanPreview(data) {
+      if (!orphanPreview) return;
+      const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+      const note = 'Слайды папок, объекты с записью в БД и служебные файлы скрыты.';
+      if (!candidates.length) {
+        orphanPreview.innerHTML = `
+          <div class="st-orphan-head">
+            <div>Безопасных кандидатов на удаление: <strong>0</strong>.</div>
+            <div class="meta">${escapeHtml(note)}</div>
+          </div>`;
+        orphanPreview.hidden = false;
+        return;
+      }
+
+      orphanPreview.innerHTML = `
+        <div class="st-orphan-head">
+          <div>Кандидатов: <strong>${candidates.length}</strong>${data.truncated ? ' (показаны первые)' : ''}. Отметьте нужные.</div>
+          <div class="meta">${escapeHtml(note)}</div>
+        </div>
+        <div class="st-orphan-list">
+          ${candidates.map((item) => `
+            <label class="st-orphan-row">
+              <input type="checkbox" class="st-orphan-cb" value="${escapeHtml(item.key)}" />
+              <span class="st-orphan-info">
+                <span class="st-orphan-name">${escapeHtml(item.name || item.key)}</span>
+                <span class="st-orphan-path meta">${escapeHtml(item.key)}</span>
+              </span>
+              <span class="st-orphan-size meta">${escapeHtml(fmtOrphanSize(item.size))} МБ</span>
+            </label>`).join('')}
+        </div>
+        <div class="st-actions st-orphan-actions">
+          <button id="stDbOrphanDelete" class="danger meta">${getTrashIcon(14)} Удалить выбранные</button>
+          <button id="stDbOrphanCancel" class="secondary meta">Скрыть</button>
+        </div>`;
+      orphanPreview.hidden = false;
+
+      const del = document.getElementById('stDbOrphanDelete');
+      if (del) del.onclick = () => deleteSelectedOrphans();
+      const cancel = document.getElementById('stDbOrphanCancel');
+      if (cancel) cancel.onclick = () => {
+        closeOrphanPreview();
+        setOrphanStatus('Просмотр осиротевших файлов закрыт.');
+      };
+    }
+
+    async function loadOrphanCandidates() {
+      if (!orphanPreview) return;
+      setOrphanStatus('Загружаю список осиротевших файлов...');
+      try {
+        const r = await adminFetch('/api/admin/database/orphan-candidates');
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'Ошибка загрузки списка');
+        if (data.error) throw new Error(data.error);
+        renderOrphanPreview(data);
+        const count = Array.isArray(data.candidates) ? data.candidates.length : 0;
+        setOrphanStatus(
+          count ? `Кандидатов: ${count}. Выберите файлы для удаления.` : 'Безопасных кандидатов нет.',
+          count ? 'var(--warning)' : 'var(--success)'
+        );
+      } catch (err) {
+        setOrphanStatus(`Ошибка: ${err.message}`, 'var(--danger)');
+      }
+    }
+
+    async function deleteSelectedOrphans() {
+      if (!orphanPreview) return;
+      const keys = Array.from(orphanPreview.querySelectorAll('.st-orphan-cb:checked')).map((el) => el.value);
+      if (!keys.length) {
+        setOrphanStatus('Выберите хотя бы один файл.', 'var(--warning)');
+        return;
+      }
+      if (!confirm(`Удалить выбранных файлов: ${keys.length}?`)) return;
+
+      setOrphanStatus(`Удаляю выбранных: ${keys.length}...`);
+      try {
+        const r = await adminFetch('/api/admin/database/cleanup-orphaned-files', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keys })
+        });
+        const result = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(result.error || 'Ошибка удаления');
+        setOrphanStatus(fmtDbMaint('cleanOrphaned', result), result.deleted ? 'var(--success)' : 'var(--muted)');
+        closeOrphanPreview();
+      } catch (err) {
+        setOrphanStatus(`Ошибка: ${err.message}`, 'var(--danger)');
+      }
+    }
+
+    if (cleanupOrph) cleanupOrph.onclick = () => loadOrphanCandidates();
 
     // APK Version — выбор одной из последних версий релиза
     (async () => {
