@@ -3,6 +3,14 @@ import logger from '../utils/logger.js';
 const VOLUME_MIN = 0;
 const VOLUME_MAX = 100;
 const VOLUME_STEP = 5;
+const DEFAULT_VOLUME_LEVEL = 50;
+// Только явные локальные действия (пульт, кнопки на устройстве) могут менять
+// сохранённое состояние. Эхо регистрации/sync и авто-unmute плеера — нет.
+const TRUSTED_DEVICE_VOLUME_REASONS = new Set(['hardware', 'local']);
+
+export function isTrustedDeviceVolumeReason(reason) {
+  return typeof reason === 'string' && TRUSTED_DEVICE_VOLUME_REASONS.has(reason);
+}
 
 export function normalizeVolumeLevel(value) {
   if (typeof value !== 'number' || Number.isNaN(value)) {
@@ -16,15 +24,34 @@ export function normalizeVolumeLevel(value) {
 export function createVolumeService({ devices, io, saveDeviceVolumeState }) {
   const deviceVolumeState = {};
 
+  function getLastAudibleLevel(state) {
+    const stored = Number(state?.lastAudibleLevel);
+    if (Number.isFinite(stored) && stored > 0) {
+      return stored;
+    }
+    return state && state.level > 0 ? state.level : DEFAULT_VOLUME_LEVEL;
+  }
+
   function ensureVolumeState(deviceId) {
     if (!deviceVolumeState[deviceId]) {
       const now = new Date().toISOString();
-      deviceVolumeState[deviceId] = { level: 50, muted: false, updatedAt: now };
-      saveDeviceVolumeState(deviceId, { volumeLevel: 50, isMuted: false }).catch(err => {
+      deviceVolumeState[deviceId] = {
+        level: DEFAULT_VOLUME_LEVEL,
+        muted: false,
+        lastAudibleLevel: DEFAULT_VOLUME_LEVEL,
+        updatedAt: now
+      };
+      saveDeviceVolumeState(deviceId, { volumeLevel: DEFAULT_VOLUME_LEVEL, isMuted: false }).catch(err => {
         logger.warn('[Volume] Initial state save failed', { deviceId, error: err.message });
       });
     }
-    return deviceVolumeState[deviceId];
+    const state = deviceVolumeState[deviceId];
+    // После рестарта состояния из БД не содержат lastAudibleLevel — выводим его
+    // из сохранённого уровня (или дефолта для устаревших строк level=0).
+    if (!(Number.isFinite(state.lastAudibleLevel) && state.lastAudibleLevel > 0)) {
+      state.lastAudibleLevel = getLastAudibleLevel(state);
+    }
+    return state;
   }
 
   function getVolumeState(deviceId) {
@@ -34,16 +61,51 @@ export function createVolumeService({ devices, io, saveDeviceVolumeState }) {
 
   function persistVolumeState(deviceId, nextState = {}, options = {}) {
     const current = ensureVolumeState(deviceId);
-    const normalizedLevel =
-      typeof nextState.level === 'number'
-        ? normalizeVolumeLevel(nextState.level)
-        : current.level;
+    const fromDevice = options.source === 'device';
+
+    // Плеер присылает своё состояние на register, в ответ на sync и после
+    // применения серверной команды. Это не должно перезаписывать БД.
+    if (fromDevice && !isTrustedDeviceVolumeReason(options.reason)) {
+      return current;
+    }
+
+    const hasExplicitLevel =
+      typeof nextState.level === 'number' && !Number.isNaN(nextState.level);
+    let normalizedLevel = hasExplicitLevel
+      ? normalizeVolumeLevel(nextState.level)
+      : current.level;
+    if (normalizedLevel === null) {
+      normalizedLevel = current.level;
+    }
     const normalizedMuted =
       typeof nextState.muted === 'boolean' ? nextState.muted : current.muted;
+    let lastAudibleLevel = getLastAudibleLevel(current);
+
+    // При mute устройство присылает level=0, а Android getStreamVolume()
+    // может вернуть 0, хотя реальный уровень сохранён. Не теряем уровень.
+    if (fromDevice && normalizedLevel === 0) {
+      normalizedLevel = lastAudibleLevel;
+    }
+
+    // Unmute без явного level (например, из устаревшей строки level=0)
+    // должен восстановить последний слышимый уровень, а не оставить тишину.
+    if (
+      !fromDevice &&
+      !hasExplicitLevel &&
+      !normalizedMuted &&
+      normalizedLevel === 0
+    ) {
+      normalizedLevel = lastAudibleLevel;
+    }
+
+    if (normalizedLevel > 0) {
+      lastAudibleLevel = normalizedLevel;
+    }
 
     if (
       normalizedLevel === current.level &&
       normalizedMuted === current.muted &&
+      lastAudibleLevel === current.lastAudibleLevel &&
       !options.force
     ) {
       return current;
@@ -53,6 +115,7 @@ export function createVolumeService({ devices, io, saveDeviceVolumeState }) {
     deviceVolumeState[deviceId] = {
       level: normalizedLevel,
       muted: normalizedMuted,
+      lastAudibleLevel,
       updatedAt
     };
 
@@ -90,15 +153,17 @@ export function createVolumeService({ devices, io, saveDeviceVolumeState }) {
     }
 
     const current = ensureVolumeState(deviceId);
+    const hasLevel = typeof params.level === 'number' && !Number.isNaN(params.level);
+    const hasDelta = typeof params.delta === 'number' && !Number.isNaN(params.delta);
     let nextLevel = current.level;
 
-    if (typeof params.level === 'number' && !Number.isNaN(params.level)) {
+    if (hasLevel) {
       const normalized = normalizeVolumeLevel(params.level);
       if (normalized === null) {
         throw new Error('invalid volume level');
       }
       nextLevel = normalized;
-    } else if (typeof params.delta === 'number' && !Number.isNaN(params.delta)) {
+    } else if (hasDelta) {
       const normalized = normalizeVolumeLevel(current.level + params.delta);
       if (normalized !== null) {
         nextLevel = normalized;
@@ -108,9 +173,14 @@ export function createVolumeService({ devices, io, saveDeviceVolumeState }) {
     const nextMuted =
       typeof params.muted === 'boolean' ? params.muted : current.muted;
 
+    // level передаём только если он действительно задан командой: иначе
+    // unmute без level сможет восстановить последний слышимый уровень.
     const updated = persistVolumeState(
       deviceId,
-      { level: nextLevel, muted: nextMuted },
+      {
+        level: hasLevel || hasDelta ? nextLevel : undefined,
+        muted: nextMuted
+      },
       { source: meta.source, broadcast: meta.broadcast }
     );
 

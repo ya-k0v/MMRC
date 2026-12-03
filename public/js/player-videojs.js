@@ -219,23 +219,11 @@ const VOLUME_MAX = 100;
 const VOLUME_STEP = 5;
 let currentVolumeLevel = 100;
 let currentMuteState = true;
-let awaitingVolumeSync = false;
 let volumeStateSynced = false;
 let pendingVolumeApply = false;
 
-try {
-  if (
-    typeof localStorage !== 'undefined' &&
-    !preview &&
-    !forceMuted &&
-    localStorage.getItem('vc_sound') === '1'
-  ) {
-    currentMuteState = false;
-    volumeStateSynced = true;
-  }
-} catch (err) {
-  currentMuteState = true;
-}
+// Не выводим mute/level из localStorage: серверное состояние — источник истины.
+// vc_sound ниже используется только для разблокировки autoplay браузера.
 
 function normalizeVolumeLevel(value) {
   if (typeof value !== 'number' || Number.isNaN(value)) {
@@ -263,21 +251,6 @@ function applyVolumeToPlayer(reason = 'server') {
   }
 }
 
-function emitVolumeState(reason) {
-  if (!device_id || preview || !socket || !socket.connected) {
-    return;
-  }
-  const payload = {
-    device_id,
-    level: currentMuteState ? 0 : currentVolumeLevel,
-    muted: forceMuted ? true : currentMuteState
-  };
-  if (reason) {
-    payload.reason = reason;
-  }
-  socket.emit('player/volumeState', payload);
-}
-
 function applyVolumeChange({ level, delta, muted, reason = 'server' } = {}) {
   let nextLevel = currentVolumeLevel;
   if (typeof level === 'number') {
@@ -297,7 +270,6 @@ function applyVolumeChange({ level, delta, muted, reason = 'server' } = {}) {
   }
   volumeStateSynced = true;
   applyVolumeToPlayer(reason);
-  emitVolumeState(reason);
 }
 
 function handleVolumeCommand(payload = {}) {
@@ -326,13 +298,6 @@ function handleVolumeCommand(payload = {}) {
     muted: mutedValue,
     reason
   });
-
-  if (awaitingVolumeSync && reason === 'sync') {
-    awaitingVolumeSync = false;
-    emitVolumeState('sync_override');
-  } else {
-    awaitingVolumeSync = false;
-  }
 }
 
 function ensureSocketConnected(reason = 'manual') {
@@ -1847,13 +1812,13 @@ if (!device_id || !device_id.trim()) {
     const previousVolumeLevel = currentVolumeLevel;
     const previousVolumeSynced = volumeStateSynced;
 
+    // Разблокируем autoplay браузера, но не отменяем серверный mute.
+    // Если sync ещё не пришёл, временно снимаем mute — пришедшее состояние
+    // сервера всё равно его перезапишет.
     soundUnlocked = true;
     if (!volumeStateSynced) {
       currentMuteState = false;
       currentVolumeLevel = 100;
-      volumeStateSynced = true;
-    } else {
-      currentMuteState = false;
     }
 
     applyVolumeToPlayer(auto ? 'unlock_auto' : 'unlock');
@@ -1886,7 +1851,6 @@ if (!device_id || !device_id.trim()) {
     }
 
     try { localStorage.setItem('vc_sound', '1'); } catch {}
-    emitVolumeState(auto ? 'unlock_auto' : 'unlock');
     if (unmuteBtn) unmuteBtn.style.display = 'none';
     return true;
   }
@@ -3499,7 +3463,6 @@ if (!device_id || !device_id.trim()) {
     const registeredId = payload?.device_id || payload?.deviceId || device_id;
     isRegistered = true;
     missedPongCount = 0;
-    emitVolumeState('register');
     startHeartbeat();
   });
   

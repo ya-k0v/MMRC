@@ -327,11 +327,8 @@ function sendVolumeCommand(command = {}) {
       device_id: deviceId,
       ...command
     };
-    const hasLevelChange = typeof payload.level === 'number' && !Number.isNaN(payload.level);
-    const hasDeltaChange = typeof payload.delta === 'number' && !Number.isNaN(payload.delta);
-    if (typeof payload.muted === 'undefined' && (hasLevelChange || hasDeltaChange)) {
-      payload.muted = false;
-    }
+    // level и mute независимы: изменение громкости не должно включать звук,
+    // если администратор его выключил.
     socket.emit('control/volume', payload);
   });
 }
@@ -377,17 +374,12 @@ function sendVolumeBeforePlay(deviceId) {
   if (!deviceId) return;
   // КРИТИЧНО: Проверяем что устройство онлайн перед отправкой команды
   if (!requireDeviceReady(deviceId)) return;
-  
-  const volumeState = getVolumeState(deviceId);
-  if (volumeState) {
-    // Отправляем текущее состояние громкости перед play
-    socket.emit('control/volume', {
-      device_id: deviceId,
-      level: volumeState.level,
-      muted: volumeState.muted
-    });
-    console.log('[Speaker] Sending volume before play:', { deviceId, level: volumeState.level, muted: volumeState.muted });
-  }
+
+  // Не отправляем закешированное в браузере состояние: устаревшая вкладка
+  // может перетереть более новое изменение. Просим сервер заново прислать
+  // авторитетное состояние (level/muted не передаём).
+  socket.emit('control/volume', { device_id: deviceId });
+  console.log('[Speaker] Requesting volume resync before play:', { deviceId });
 }
 
 function setVolumeControlsDisabled(disabled) {

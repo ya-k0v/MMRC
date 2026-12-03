@@ -2902,11 +2902,8 @@ function sendVolumeCommand(deviceId, params = {}) {
     device_id: deviceId,
     ...params
   };
-  const hasLevelChange = typeof payload.level === 'number' && !Number.isNaN(payload.level);
-  const hasDeltaChange = typeof payload.delta === 'number' && !Number.isNaN(payload.delta);
-  if (typeof payload.muted === 'undefined' && (hasLevelChange || hasDeltaChange)) {
-    payload.muted = false;
-  }
+  // level и mute независимы: изменение громкости не должно включать звук,
+  // если администратор его выключил.
   socket.emit('control/volume', payload);
 
   // Оптимистично обновляем локальное состояние, чтобы UI сразу реагировал

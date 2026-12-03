@@ -595,6 +595,7 @@ export function setupDeviceHandlers(socket, deps) {
       ? payload.level
       : (typeof payload.volume === 'number' ? payload.volume : undefined);
     const mutedValue = typeof payload.muted === 'boolean' ? payload.muted : undefined;
+    const reason = typeof payload.reason === 'string' ? payload.reason : undefined;
     if (typeof levelValue === 'undefined' && typeof mutedValue === 'undefined') {
       return;
     }
@@ -603,7 +604,7 @@ export function setupDeviceHandlers(socket, deps) {
       persistVolumeState(
         device_id,
         { level: levelValue, muted: mutedValue },
-        { source: 'device' }
+        { source: 'device', reason }
       );
     } catch (err) {
       logger.warn('[Device] Failed to store volume state', { deviceId: device_id, error: err.message });
